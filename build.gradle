@@ -1,0 +1,92 @@
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '4.2.0'
+    id 'io.spring.dependency-management' version '1.1.7'
+    id 'com.github.node-gradle.node' version '7.1.0'
+}
+
+
+group = 'com.ai.assistant'
+version = '0.0.1-SNAPSHOT'
+description = 'AI-driven-learning-and-interiew-prep'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+configurations {
+    compileOnly { extendsFrom annotationProcessor }
+}
+
+node {
+    download = true                        // Gradle installs Node itself, so Jenkins needs nothing extra
+    version = '20.18.0'
+    nodeProjectDir = file("${projectDir}/frontend")
+}
+
+tasks.register('buildFrontend', com.github.gradle.node.npm.task.NpmTask) {
+    dependsOn tasks.named('npmInstall')
+    args = ['run', 'build']
+    inputs.dir("${projectDir}/frontend/src")
+    inputs.files("${projectDir}/frontend/package.json", "${projectDir}/frontend/index.html")
+    outputs.dir("${projectDir}/frontend/dist")
+}
+
+tasks.named('processResources') {
+    dependsOn 'buildFrontend'
+    from("${projectDir}/frontend/dist") { into 'static' }
+}
+
+repositories {
+    mavenCentral()
+}
+ext { jjwtVersion = '0.12.6' }
+
+dependencies {
+    // Web + validation
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+
+    // Security: JWT filter + "Sign in with Google" (OIDC)
+    implementation 'org.springframework.boot:spring-boot-starter-security'
+    implementation 'org.springframework.boot:spring-boot-starter-oauth2-client'
+
+    // JWT (jjwt 0.12.x)
+    implementation "io.jsonwebtoken:jjwt-api:${jjwtVersion}"
+    runtimeOnly    "io.jsonwebtoken:jjwt-impl:${jjwtVersion}"
+    runtimeOnly    "io.jsonwebtoken:jjwt-jackson:${jjwtVersion}"
+
+    // Persistence
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    implementation 'org.springframework.boot:spring-boot-starter-flyway'
+    implementation 'org.flywaydb:flyway-database-postgresql'
+    runtimeOnly    'org.postgresql:postgresql'
+
+    // Ops (health endpoint for Docker/Jenkins smoke test)
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+
+    // Lombok
+    compileOnly       'org.projectlombok:lombok'
+    annotationProcessor 'org.projectlombok:lombok'
+
+    implementation platform('org.springframework.ai:spring-ai-bom:2.1.0')
+    implementation 'org.springframework.ai:spring-ai-starter-model-anthropic'          // chat model (Claude)
+    implementation 'org.springframework.ai:spring-ai-starter-model-transformers'       // local embeddings, no API key
+    implementation 'org.springframework.ai:spring-ai-starter-vector-store-pgvector'    // vector store in your Postgres
+    implementation 'org.springframework.ai:spring-ai-starter-mcp-server-webmvc'        // MCP server at /mcp
+
+    // Tests
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'org.springframework.security:spring-security-test'
+    testImplementation platform('org.testcontainers:testcontainers-bom:1.21.3')
+    testImplementation 'org.springframework.boot:spring-boot-testcontainers'
+    testImplementation 'org.testcontainers:junit-jupiter'
+    testImplementation 'org.testcontainers:postgresql'
+    testRuntimeOnly   'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}

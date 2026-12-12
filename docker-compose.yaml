@@ -1,0 +1,21 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16        # normal Postgres 16 plus pgvector for the RAG phase
+    container_name: prepnotes-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${SPRING_DATASOURCE_USERNAME}
+      POSTGRES_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
+    ports:
+      - "127.0.0.1:5432:5432"            # reachable only from your machine
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SPRING_DATASOURCE_USERNAME} -d ${DB_NAME:-prepnotes}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
