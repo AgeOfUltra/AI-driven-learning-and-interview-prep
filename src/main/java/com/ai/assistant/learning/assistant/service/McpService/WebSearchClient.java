@@ -1,8 +1,7 @@
 package com.ai.assistant.learning.assistant.service.McpService;
 
 import com.ai.assistant.learning.assistant.dto.WebHit;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
@@ -21,9 +20,9 @@ import java.util.Map;
  * Web search through the Tavily REST API (built for LLM use). Returns an empty list when no key is
  * configured or the call fails, so chat keeps working with notes only. Results are untrusted text.
  */
+@Slf4j
 @Component
 public class WebSearchClient {
-    private static final Logger log = LoggerFactory.getLogger(WebSearchClient.class);
 
     private final RestClient http;
     private final String apiKey;
