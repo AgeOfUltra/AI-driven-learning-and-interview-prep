@@ -5,6 +5,7 @@ pipeline {
         string(name: 'REGISTRY', defaultValue: 'docker.io', description: 'Registry host[:port], without https:// (docker.io, ghcr.io, myhost:5000)')
         string(name: 'ENV_CREDENTIAL_ID', defaultValue: 'prepnotes-env', description: 'ID of the Jenkins "Secret file" credential that holds your .env')
         string(name: 'IMAGE_NAME', defaultValue: 'youruser/prepnotes', description: 'Image path in the registry, e.g. youruser/prepnotes (own registry: prepnotes)')
+        string(name: 'VERSION', defaultValue: '', description: 'Image tag such as v01. Leave empty for an automatic tag')
     }
 
     options {
@@ -22,9 +23,13 @@ pipeline {
         stage('Build') {
             steps {
                 script {
-                    env.TAG = "${env.BUILD_NUMBER}-${env.GIT_COMMIT.take(7)}"
+                    def auto = "${env.BUILD_NUMBER}-${env.GIT_COMMIT.take(7)}"
+                    env.TAG = params.VERSION?.trim() ?: auto
+                    if (!(env.TAG ==~ /[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}/)) {
+                        error "Invalid image tag: ${env.TAG}"
+                    }
                     env.IMAGE = "${params.REGISTRY}/${params.IMAGE_NAME}"
-                    env.CI_ID = "prepnotes-ci-${env.TAG}"
+                    env.CI_ID = "prepnotes-ci-${auto}"
                 }
                 // builds the React app and the jar (tests run in the next stage)
                 sh 'docker build --target backend -t "$CI_ID" .'
@@ -96,7 +101,7 @@ pipeline {
 
         stage('Deploy') {
             // same branch rule as Push: only main goes live
-            when { expression { (env.GIT_BRANCH ?: '').endsWith('/main') || env.GIT_BRANCH == 'main' } }
+            when { expression { (env.GIT_BRANCH ?: '').endsWith('/master') || env.GIT_BRANCH == 'master' } }
             steps {
                 withCredentials([
                     file(credentialsId: params.ENV_CREDENTIAL_ID, variable: 'ENV_FILE'),
