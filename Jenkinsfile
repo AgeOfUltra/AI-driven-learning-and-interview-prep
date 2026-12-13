@@ -2,7 +2,9 @@ pipeline {
     agent any
 
     parameters {
-        string(name: 'REGISTRY', defaultValue: 'registry.example.com:5000', description: 'Your registry host[:port], without https://')
+        string(name: 'REGISTRY', defaultValue: 'docker.io', description: 'Registry host[:port], without https:// (docker.io, ghcr.io, myhost:5000)')
+        string(name: 'ENV_CREDENTIAL_ID', defaultValue: 'prepnotes-env', description: 'ID of the Jenkins "Secret file" credential that holds your .env')
+        string(name: 'IMAGE_NAME', defaultValue: 'youruser/prepnotes', description: 'Image path in the registry, e.g. youruser/prepnotes (own registry: prepnotes)')
     }
 
     options {
@@ -21,7 +23,7 @@ pipeline {
             steps {
                 script {
                     env.TAG = "${env.BUILD_NUMBER}-${env.GIT_COMMIT.take(7)}"
-                    env.IMAGE = "${params.REGISTRY}/prepnotes"
+                    env.IMAGE = "${params.REGISTRY}/${params.IMAGE_NAME}"
                     env.CI_ID = "prepnotes-ci-${env.TAG}"
                 }
                 // builds the React app and the jar (tests run in the next stage)
@@ -87,6 +89,38 @@ pipeline {
                         echo "$REG_PASS" | docker login "$REGISTRY" -u "$REG_USER" --password-stdin
                         docker push "$IMAGE:$TAG"
                         docker push "$IMAGE:latest"
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy') {
+            // same branch rule as Push: only main goes live
+            when { expression { (env.GIT_BRANCH ?: '').endsWith('/main') || env.GIT_BRANCH == 'main' } }
+            steps {
+                withCredentials([
+                    file(credentialsId: params.ENV_CREDENTIAL_ID, variable: 'ENV_FILE'),
+                    usernamePassword(credentialsId: 'docker-registry',
+                                     usernameVariable: 'REG_USER',
+                                     passwordVariable: 'REG_PASS')
+                ]) {
+                    // never print $ENV_FILE or run "docker compose config" here: both would show the secrets
+                    sh '''
+                        echo "$REG_PASS" | docker login "$REGISTRY" -u "$REG_USER" --password-stdin
+                        export APP_IMAGE="$IMAGE:$TAG"
+
+                        # --env-file fills the ${VARS} inside docker-compose.yml; ENV_FILE feeds env_file: for the app
+                        docker compose --env-file "$ENV_FILE" pull app
+                        docker compose --env-file "$ENV_FILE" up -d --no-build
+
+                        # wait until the app reports healthy (the first start downloads the embedding model)
+                        for i in $(seq 1 40); do
+                            status=$(docker inspect -f '{{.State.Health.Status}}' prepnotes-app 2>/dev/null || echo starting)
+                            [ "$status" = "healthy" ] && exit 0
+                            sleep 5
+                        done
+                        docker compose --env-file "$ENV_FILE" logs --tail 80 app
+                        exit 1
                     '''
                 }
             }
