@@ -1,12 +1,15 @@
+// Needs: Docker on the agent, and two credentials: "docker-registry" (username/password) and "gcp-deploy-key" (secret file).
 pipeline {
     agent any
 
     parameters {
-        string(name: 'REGISTRY', defaultValue: 'docker.io', description: 'Registry host[:port], without https:// (docker.io, ghcr.io, myhost:5000)')
-        string(name: 'ENV_CREDENTIAL_ID', defaultValue: 'prepnotes-env', description: 'ID of the Jenkins "Secret file" credential that holds your .env')
-        string(name: 'IMAGE_NAME', defaultValue: 'youruser/prepnotes', description: 'Image path in the registry, e.g. youruser/prepnotes (own registry: prepnotes)')
-        string(name: 'VERSION', defaultValue: '', description: 'Image tag such as v01. Leave empty for an automatic tag')
+        string(name: 'REGISTRY', defaultValue: 'docker.io', description: 'Registry host[:port], without https://')
+        string(name: 'IMAGE_NAME', defaultValue: 'marveltony/prepnotes', description: 'Image path in the registry')
+        string(name: 'VERSION', defaultValue: '', description: 'Image tag such as v02. Leave empty for an automatic tag')
     }
+
+    // checks GitHub every few minutes and builds only when there is a new commit
+    triggers { pollSCM('H/2 * * * *') }
 
     options {
         disableConcurrentBuilds()
@@ -17,10 +20,11 @@ pipeline {
     environment {
         DOCKER_BUILDKIT = '1'
         DOCKER_CONFIG = "${WORKSPACE}/.docker-ci"   // keeps the registry login inside this job
+        GCP_PROJECT = 'intense-guru-517507-q5'
+        GCP_ZONE = 'asia-south1-a'
     }
 
     stages {
-
         stage('Build') {
             steps {
                 script {
@@ -50,12 +54,8 @@ pipeline {
                         docker exec "$CI_ID-db" pg_isready -h 127.0.0.1 -U ci -d prepnotes && break
                         sleep 2
                     done
-                    # stop here with a clear error if the database never became ready
-                    docker exec "$CI_ID-db" pg_isready -h 127.0.0.1 -U ci -d prepnotes
 
-                    # throwaway values, used only by the tests.
-                    # Tests must use this database (SPRING_DATASOURCE_*); there is no Docker socket
-                    # in this container, so Testcontainers cannot start anything here.
+                    # throwaway values, used only by the tests
                     docker run --name "$CI_ID-test" --network "$CI_ID" \
                         -e SPRING_DATASOURCE_URL=jdbc:postgresql://db:5432/prepnotes \
                         -e SPRING_DATASOURCE_USERNAME=ci \
@@ -85,8 +85,7 @@ pipeline {
         }
 
         stage('Push') {
-            // only the main branch publishes images, so feature branches cannot overwrite "latest"
-            when { expression { (env.GIT_BRANCH ?: '').endsWith('/master') || env.GIT_BRANCH == 'master' } }
+            when { expression { (env.GIT_BRANCH ?: '').endsWith('master') } }
             steps {
                 withCredentials([usernamePassword(credentialsId: 'docker-registry',
                                                   usernameVariable: 'REG_USER',
@@ -101,33 +100,24 @@ pipeline {
         }
 
         stage('Deploy') {
-            // same branch rule as Push: only main goes live
-            when { expression { (env.GIT_BRANCH ?: '').endsWith('/master') || env.GIT_BRANCH == 'master' } }
+            when { expression { (env.GIT_BRANCH ?: '').endsWith('master') } }
             steps {
-                withCredentials([
-                    file(credentialsId: params.ENV_CREDENTIAL_ID, variable: 'ENV_FILE'),
-                    usernamePassword(credentialsId: 'docker-registry',
-                                     usernameVariable: 'REG_USER',
-                                     passwordVariable: 'REG_PASS')
-                ]) {
-                    // never print $ENV_FILE or run "docker compose config" here: both would show the secrets
+                withCredentials([file(credentialsId: 'gcp-deploy-key', variable: 'GCP_KEY')]) {
+                    // the key goes in through stdin, so nothing has to be mounted from the Jenkins container
                     sh '''
-                        echo "$REG_PASS" | docker login "$REGISTRY" -u "$REG_USER" --password-stdin
-                        export APP_IMAGE="$IMAGE:$TAG"
+                        REF=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$TAG")
 
-                        # --env-file fills the ${VARS} inside docker-compose.yml; ENV_FILE feeds env_file: for the app
-                        docker compose -p ai-driven --env-file "$ENV_FILE" pull app
-                        docker compose -p ai-driven --env-file "$ENV_FILE" up -d --no-build
-                        docker compose -p ai-driven --env-file "$ENV_FILE" logs --tail 80 app
-
-                        # wait until the app reports healthy (the first start downloads the embedding model)
-                        for i in $(seq 1 40); do
-                            status=$(docker inspect -f '{{.State.Health.Status}}' prepnotes-app 2>/dev/null || echo starting)
-                            [ "$status" = "healthy" ] && exit 0
-                            sleep 5
-                        done
-                        docker compose --env-file "$ENV_FILE" logs --tail 80 app
-                        exit 1
+                        docker run --rm -i -e REF="$REF" -e PROJECT="$GCP_PROJECT" -e ZONE="$GCP_ZONE" \
+                            google/cloud-sdk:slim bash -c '
+                                set -e
+                                cat > /tmp/key.json
+                                gcloud auth activate-service-account --key-file=/tmp/key.json --quiet
+                                gcloud compute ssh prepnotes-vm --project "$PROJECT" --zone "$ZONE" \
+                                    --tunnel-through-iap --ssh-key-expire-after=10m --quiet --command "
+                                    sudo k3s kubectl set image deployment/prepnotes app=$REF &&
+                                    { sudo k3s kubectl rollout status deployment/prepnotes --timeout=6m ||
+                                      { sudo k3s kubectl rollout undo deployment/prepnotes; exit 1; }; }"
+                            ' < "$GCP_KEY"
                     '''
                 }
             }
