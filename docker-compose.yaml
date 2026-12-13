@@ -4,11 +4,12 @@ services:
     container_name: prepnotes-db
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${DB_NAME}
-      POSTGRES_USER: ${SPRING_DATASOURCE_USERNAME}
-      POSTGRES_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
+      POSTGRES_DB: ${DB_NAME:-prepnotes}
+      # fail with a clear message instead of starting Postgres with empty credentials
+      POSTGRES_USER: ${SPRING_DATASOURCE_USERNAME:?set SPRING_DATASOURCE_USERNAME in .env}
+      POSTGRES_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:?set SPRING_DATASOURCE_PASSWORD in .env}
     ports:
-      - "127.0.0.1:5432:5432"            # reachable only from your machine
+      - "127.0.0.1:5432:5432"            # reachable only from your machine; remove this in production
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -17,5 +18,30 @@ services:
       timeout: 3s
       retries: 10
 
+  app:
+    build: .
+    image: ${APP_IMAGE:-prepnotes-app}
+    container_name: prepnotes-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: ${ENV_FILE:-.env}
+    environment:
+      # these override .env: inside Docker the database host is "db", not localhost
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${DB_NAME:-prepnotes}
+      APP_FRONTEND_URL: ${APP_PUBLIC_URL:-http://localhost:8080}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - modelcache:/home/app/.cache      # downloaded embedding model
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 120s                 # the first start downloads the embedding model
+
 volumes:
   pgdata:
+  modelcache:

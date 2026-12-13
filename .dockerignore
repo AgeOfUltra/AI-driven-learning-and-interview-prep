@@ -1,0 +1,14 @@
+# keep the build context small and stop host folders from overwriting the ones built in the image
+.git
+.idea
+*.iml
+.env
+.env.*
+!.env.example
+.gradle
+**/.gradle
+build
+**/build
+**/node_modules
+frontend/dist
+test-results

@@ -1,0 +1,106 @@
+pipeline {
+    agent any
+
+    parameters {
+        string(name: 'REGISTRY', defaultValue: 'registry.example.com:5000', description: 'Your registry host[:port], without https://')
+    }
+
+    options {
+        disableConcurrentBuilds()
+        timestamps()
+        timeout(time: 45, unit: 'MINUTES')
+    }
+
+    environment {
+        DOCKER_BUILDKIT = '1'
+        DOCKER_CONFIG = "${WORKSPACE}/.docker-ci"   // keeps the registry login inside this job
+    }
+
+    stages {
+        stage('Build') {
+            steps {
+                script {
+                    env.TAG = "${env.BUILD_NUMBER}-${env.GIT_COMMIT.take(7)}"
+                    env.IMAGE = "${params.REGISTRY}/prepnotes"
+                    env.CI_ID = "prepnotes-ci-${env.TAG}"
+                }
+                // builds the React app and the jar (tests run in the next stage)
+                sh 'docker build --target backend -t "$CI_ID" .'
+            }
+        }
+
+        stage('Test') {
+            steps {
+                sh '''
+                    rm -rf test-results
+                    docker network create "$CI_ID"
+                    docker run -d --name "$CI_ID-db" --network "$CI_ID" --network-alias db \
+                        -e POSTGRES_DB=prepnotes -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci \
+                        pgvector/pgvector:pg16
+
+                    for i in $(seq 1 30); do
+                        docker exec "$CI_ID-db" pg_isready -h 127.0.0.1 -U ci -d prepnotes && break
+                        sleep 2
+                    done
+                    # stop here with a clear error if the database never became ready
+                    docker exec "$CI_ID-db" pg_isready -h 127.0.0.1 -U ci -d prepnotes
+
+                    # throwaway values, used only by the tests.
+                    # Tests must use this database (SPRING_DATASOURCE_*); there is no Docker socket
+                    # in this container, so Testcontainers cannot start anything here.
+                    docker run --name "$CI_ID-test" --network "$CI_ID" \
+                        -e SPRING_DATASOURCE_URL=jdbc:postgresql://db:5432/prepnotes \
+                        -e SPRING_DATASOURCE_USERNAME=ci \
+                        -e SPRING_DATASOURCE_PASSWORD=ci \
+                        -e APP_JWT_SECRET="$(head -c 32 /dev/urandom | base64)" \
+                        -e GOOGLE_CLIENT_ID=ci-dummy \
+                        -e GOOGLE_CLIENT_SECRET=ci-dummy \
+                        -e ANTHROPIC_API_KEY=ci-dummy \
+                        -e DJL_CACHE_DIR=/root/.cache/djl \
+                        -v prepnotes-ci-cache:/root/.cache \
+                        -v prepnotes-ci-gradle:/root/.gradle \
+                        "$CI_ID" ./gradlew test --no-daemon -x buildFrontend
+                '''
+            }
+            post {
+                always {
+                    sh 'docker cp "$CI_ID-test:/app/build/test-results" test-results || true'
+                    junit allowEmptyResults: true, testResults: 'test-results/**/*.xml'
+                }
+            }
+        }
+
+        stage('Package') {
+            steps {
+                sh 'docker build -t "$IMAGE:$TAG" -t "$IMAGE:latest" .'
+            }
+        }
+
+        stage('Push') {
+            // only the main branch publishes images, so feature branches cannot overwrite "latest"
+            when { expression { (env.GIT_BRANCH ?: '').endsWith('/main') || env.GIT_BRANCH == 'main' } }
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'docker-registry',
+                                                  usernameVariable: 'REG_USER',
+                                                  passwordVariable: 'REG_PASS')]) {
+                    sh '''
+                        echo "$REG_PASS" | docker login "$REGISTRY" -u "$REG_USER" --password-stdin
+                        docker push "$IMAGE:$TAG"
+                        docker push "$IMAGE:latest"
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            sh '''
+                docker rm -f -v "$CI_ID-test" "$CI_ID-db" || true
+                docker network rm "$CI_ID" || true
+                docker rmi "$CI_ID" "$IMAGE:$TAG" "$IMAGE:latest" || true
+                rm -rf "$DOCKER_CONFIG"
+            '''
+        }
+    }
+}
