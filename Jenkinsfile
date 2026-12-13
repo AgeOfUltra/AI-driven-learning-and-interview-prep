@@ -80,7 +80,7 @@ pipeline {
 
         stage('Push') {
             // only the main branch publishes images, so feature branches cannot overwrite "latest"
-            when { expression { (env.GIT_BRANCH ?: '').endsWith('/main') || env.GIT_BRANCH == 'main' } }
+            when { expression { (env.GIT_BRANCH ?: '').endsWith('/master') || env.GIT_BRANCH == 'master' } }
             steps {
                 withCredentials([usernamePassword(credentialsId: 'docker-registry',
                                                   usernameVariable: 'REG_USER',
