@@ -20,11 +20,7 @@ pipeline {
     }
 
     stages {
-        stage('Clean Up') {
-            steps {
-                deleteDir()
-            }
-        }
+
         stage('Build') {
             steps {
                 script {
