@@ -20,6 +20,11 @@ pipeline {
     }
 
     stages {
+        stage('Clean Up') {
+            steps {
+                deleteDir()
+            }
+        }
         stage('Build') {
             steps {
                 script {
@@ -115,8 +120,9 @@ pipeline {
                         export APP_IMAGE="$IMAGE:$TAG"
 
                         # --env-file fills the ${VARS} inside docker-compose.yml; ENV_FILE feeds env_file: for the app
-                        docker compose --env-file "$ENV_FILE" pull app
-                        docker compose --env-file "$ENV_FILE" up -d --no-build
+                        docker compose -p ai-driven --env-file "$ENV_FILE" pull app
+                        docker compose -p ai-driven --env-file "$ENV_FILE" up -d --no-build
+                        docker compose -p ai-driven --env-file "$ENV_FILE" logs --tail 80 app
 
                         # wait until the app reports healthy (the first start downloads the embedding model)
                         for i in $(seq 1 40); do
